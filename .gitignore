@@ -1,0 +1,17 @@
+# Secrets & Credentials (CRITICAL)
+.env
+service_account.json
+*.json
+!package.json
+
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
