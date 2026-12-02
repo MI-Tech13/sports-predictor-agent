@@ -9,7 +9,6 @@ from google.oauth2.service_account import Credentials
 from google import genai
 from google.genai.errors import APIError
 
-# Load local .env if present (ignored in GitHub Actions where env vars are injected)
 load_dotenv()
 
 SCOPES = [
@@ -17,35 +16,50 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
-# Ordered fallback chain to survive temporary 503 high-demand spikes
-GEMINI_FALLBACK_MODELS: List[str] = [
-    GEMINI_MODEL,
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
-]
-# Deduplicate while preserving order
-GEMINI_FALLBACK_MODELS = list(dict.fromkeys(GEMINI_FALLBACK_MODELS))
+def _get_secret(key: str, default: str = "") -> str:
+    """Read from OS environment first, then fall back to Streamlit st.secrets."""
+    val = os.getenv(key, "").strip()
+    if val:
+        return val
+    try:
+        import streamlit as st
+        if key in st.secrets:
+            raw = st.secrets[key]
+            return json.dumps(dict(raw)) if not isinstance(raw, str) else raw.strip()
+    except Exception:
+        pass
+    return default
 
-GOOGLE_SHEET_NAME = os.getenv("GOOGLE_SHEET_NAME", "Sports_AI_Predictor_DB").strip()
-SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json").strip()
-SERVICE_ACCOUNT_JSON_STR = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+
+GEMINI_API_KEY = _get_secret("GEMINI_API_KEY")
+GEMINI_MODEL = _get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+GEMINI_FALLBACK_MODELS: List[str] = list(
+    dict.fromkeys([
+        GEMINI_MODEL,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+    ])
+)
+
+GOOGLE_SHEET_NAME = _get_secret("GOOGLE_SHEET_NAME", "Sports_AI_Predictor_DB")
+SERVICE_ACCOUNT_FILE = _get_secret("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json")
 
 
 def get_gspread_client() -> gspread.Client:
     """Authenticate and return an authorized gspread client."""
-    if SERVICE_ACCOUNT_JSON_STR:
-        info = json.loads(SERVICE_ACCOUNT_JSON_STR)
+    sa_json_str = _get_secret("GOOGLE_SERVICE_ACCOUNT_JSON")
+    if sa_json_str:
+        info = json.loads(sa_json_str)
         creds = Credentials.from_service_account_info(info, scopes=SCOPES)
     elif Path(SERVICE_ACCOUNT_FILE).exists():
         creds = Credentials.from_service_account_file(SERVICE_ACCOUNT_FILE, scopes=SCOPES)
     else:
         raise FileNotFoundError(
             f"Credentials not found. Ensure '{SERVICE_ACCOUNT_FILE}' exists locally "
-            "or 'GOOGLE_SERVICE_ACCOUNT_JSON' is set in environment variables."
+            "or 'GOOGLE_SERVICE_ACCOUNT_JSON' is set in environment variables / Streamlit Secrets."
         )
     return gspread.authorize(creds)
 
@@ -58,9 +72,10 @@ def get_spreadsheet() -> gspread.Spreadsheet:
 
 def get_gemini_client() -> genai.Client:
     """Return an initialized Google GenAI client."""
-    if not GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY is missing. Check your .env file.")
-    return genai.Client(api_key=GEMINI_API_KEY)
+    api_key = _get_secret("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is missing. Check your .env file or Streamlit Secrets.")
+    return genai.Client(api_key=api_key)
 
 
 def generate_with_fallback(
@@ -68,10 +83,7 @@ def generate_with_fallback(
     config: Optional[Any] = None,
     models: Optional[List[str]] = None,
 ):
-    """
-    Call Gemini generate_content with automatic model failover and brief backoff
-    when 503 UNAVAILABLE or 429 rate-limit spikes occur.
-    """
+    """Call Gemini generate_content with automatic model failover and brief backoff."""
     client = get_gemini_client()
     candidates = models or GEMINI_FALLBACK_MODELS
     last_error: Optional[Exception] = None
