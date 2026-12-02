@@ -10,19 +10,19 @@ class MatchPredictionOutput(BaseModel):
     match_id: str = Field(description="Exact Match_ID provided in the prompt")
     one_x_two_pick: str = Field(description="Football: 'Home', 'Draw', or 'Away'. Basketball: 'Home' or 'Away'")
     one_x_two_probs: str = Field(description="Probability split e.g. 'H: 55% | D: 24% | A: 21%' or 'H: 62% | A: 38%'")
-    double_chance: str = Field(description="Football: '1X', '12', or 'X2'. Basketball: 'N/A (Basketball)'")
+    double_chance: str = Field(description="Football: '1X', '12', or 'X2'. Basketball: 'N/A'")
     draw_no_bet: str = Field(description="Football: 'Home DNB' or 'Away DNB'. Basketball: Moneyline/Spread pick e.g. 'Home -3.5'")
     goals_or_pts_ou_main: str = Field(description="Primary total line pick e.g. 'Over 2.5 Goals' or 'Over 224.5 Points'")
     goals_ou_1_5: str = Field(description="Football: 'Over 1.5' or 'Under 1.5'. Basketball: 'N/A'")
     goals_ou_2_5: str = Field(description="Football: 'Over 2.5' or 'Under 2.5'. Basketball: 'N/A'")
     goals_ou_3_5: str = Field(description="Football: 'Over 3.5' or 'Under 3.5'. Basketball: 'N/A'")
-    btts_pick: str = Field(description="Football: 'Yes' or 'No'. Basketball: 'Both Teams 100+ Pts: Yes/No'")
+    btts_pick: str = Field(description="Football: 'Yes' or 'No'. Basketball: 'Both Teams 100+ Pts: Yes' or 'Both Teams 100+ Pts: No'")
     corners_ou_8_5: str = Field(description="Football: 'Over 8.5' or 'Under 8.5'. Basketball: 'N/A'")
     corners_ou_9_5: str = Field(description="Football: 'Over 9.5' or 'Under 9.5'. Basketball: 'N/A'")
     corners_ou_10_5: str = Field(description="Football: 'Over 10.5' or 'Under 10.5'. Basketball: 'N/A'")
     most_corners_pick: str = Field(description="Football: 'Home Most Corners', 'Away Most Corners', or 'Tie'. Basketball: 'N/A'")
     confidence_score: int = Field(description="Overall prediction confidence from 1 to 100")
-    tactical_reasoning: str = Field(description="2-3 sentence analytical justification citing form, xG/scoring rates, corners, and injuries")
+    tactical_reasoning: str = Field(description="2-3 sentence analytical justification citing sport-specific metrics, form, and injuries")
 
 
 class BatchPredictions(BaseModel):
@@ -62,7 +62,7 @@ def _compute_quantitative_baseline(
     a_def = 0.5 * a_season_ag + 0.5 * a_l5_ag
 
     if sport.lower() == "football":
-        exp_home = round(((h_att + a_def) / 2.0) * 1.12, 2)  # +12% home advantage
+        exp_home = round(((h_att + a_def) / 2.0) * 1.12, 2)  # +12% home pitch advantage
         exp_away = round(((a_att + h_def) / 2.0) * 0.94, 2)
 
         h_c_for = _safe_float(home_stats.get("Avg_Corners_For"), 5.0)
@@ -90,6 +90,51 @@ def _compute_quantitative_baseline(
     }
 
 
+def _build_football_prediction_prompt(match_dossiers: List[str]) -> str:
+    """Dedicated quantitative Football (Soccer) prediction prompt."""
+    return f"""
+    You are an elite quantitative {sport} analyst focused on high-probability value picks across all global leagues.
+    Analyze each matchup below using the provided mathematical baseline projections, venue-specific splits, recent form, league standings, and head-to-head history.
+
+    {chr(10).join(match_dossiers)}
+
+    Analytical Hierarchy & Weighting (Strict Priority Order):
+    1. **Primary Decision Driver — Venue-Specific Splits (Weight: 45%)**: Base your core projection on the Home team's home-only statistics and the Away team's away-only statistics. Evaluate matches played, win percentage, total goals scored, average goals scored/conceded, Full-Time Over/Under (0.5, 1.5), and Half-Time (HT) Over/Under (0.5, 1.5).
+    2. **Secondary Support — Combined Home & Away Baseline (Weight: 25%)**: Cross-reference the venue splits against both teams' combined overall home/away season metrics to confirm statistical sustainability and spot venue-driven outliers.
+    3. **Tertiary Support — Recent Multi-Competition Form (Weight: 15%)**: Evaluate the last 5 to 10 matches played across both domestic league and cup/continental competitions to detect current momentum, scoring streaks, or defensive fatigue.
+    4. **Contextual Weight — League Table Standings (Weight: 10%)**: Factor in current league positions, points gaps, and situational motivation (title race, European qualification, or relegation battle).
+    5. **Tie-Breaker — Head-to-Head History (Weight: 5%)**: Use the last 5 direct meetings and goal trends between the two sides strictly to break ties or confirm tactical matchups.
+
+    Rules:
+    - Preserve exact Match_ID strings.
+    - Prioritize capital preservation: if venue splits (Priority 1) and combined stats (Priority 2) conflict, or if exp_total_score is between 2.2 and 2.6 in Football, lean toward safer 'Double_Chance' ('1X' or 'X2') and conservative goal lines ('Under 3.5' or 'Over 1.5' when HT/FT 0.5–1.5 rates exceed 75%) rather than risky straight 'Draw' picks.
+    - Half-Time & Low-Line Goal Logic: Only recommend 'Over 1.5' or 'HT Over 0.5' when the Home team's home scoring/conceding rates and Away team's away scoring/conceding rates align strongly with historical Over 0.5/1.5 frequencies.
+    - Only assign Confidence_Score above 80 when Primary Venue Splits (4a), Combined Stats (4b), and Last 5–10 Form (2) align strongly with the quantitative baseline.
+    - Ensure strict internal consistency across all markets (e.g., if 'Over 2.5' is selected, 'Over 1.5' must also be 'Over 1.5'; if '1' is selected, Double_Chance must align with '1X' or '12').
+    - For non-Football sports (e.g., Basketball), set Double_Chance, Goals_OU_1_5/2_5/3_5, HT_Goals_OU, and all Corner fields to 'N/A'.
+    """
+
+
+def _build_basketball_prediction_prompt(match_dossiers: List[str]) -> str:
+    """Dedicated quantitative Basketball prediction prompt."""
+    return f"""
+    You are an elite quantitative Basketball analyst. Evaluate each matchup below using offensive and
+    defensive points-per-game efficiency, last-5 scoring momentum, home-court advantage, pace, and
+    star player injury availability.
+
+    {chr(10).join(match_dossiers)}
+
+    Basketball Prediction Rules:
+    - Preserve exact Match_ID strings.
+    - 1X2_Pick represents the Moneyline Winner and MUST be either 'Home' or 'Away' (no Draws in Basketball).
+    - 1X2_Probs must show a 2-way win probability split summing to 100% (e.g., 'H: 64% | A: 36%').
+    - Draw_No_Bet should express your recommended Point Spread / Handicap lean (e.g., 'Home -4.5' or 'Away +3.5').
+    - Goals_Or_Pts_OU_Main must specify the projected Game Total Points line and direction (e.g., 'Over 226.5 Points' or 'Under 214.5 Points').
+    - BTTS_Pick must evaluate team scoring depth as 'Both Teams 100+ Pts: Yes' or 'Both Teams 100+ Pts: No'.
+    - Set all soccer-only fields (Double_Chance, Goals_OU_1_5, Goals_OU_2_5, Goals_OU_3_5, Corners_OU_8_5, Corners_OU_9_5, Corners_OU_10_5, Most_Corners_Pick) strictly to 'N/A'.
+    """
+
+
 def generate_predictions_for_scheduled() -> int:
     """
     Compare Home vs Away club stats for all Scheduled fixtures in the active league
@@ -107,7 +152,6 @@ def generate_predictions_for_scheduled() -> int:
         print("[Step 3] No fixtures found in 'Fixtures_Raw'. Run data_fetcher first.")
         return 0
 
-    # Filter to Scheduled matches for the active Sport & League
     mask = (
         (fixtures_df["Status"].astype(str).str.strip() == "Scheduled")
         & (fixtures_df["Sport"].astype(str).str.strip() == sport)
@@ -119,16 +163,14 @@ def generate_predictions_for_scheduled() -> int:
         print(f"[Step 3] No 'Scheduled' fixtures currently queued for {sport} — {league_name}.")
         return 0
 
-    # Index clubs by Club_Name
     club_lookup: Dict[str, Dict[str, Any]] = {}
     if not clubs_df.empty:
         for row in clubs_df.to_dict(orient="records"):
             if str(row.get("Sport", "")).strip() == sport:
                 club_lookup[str(row.get("Club_Name", "")).strip()] = row
 
-    print(f"[Step 3] Generating multi-market predictions for {len(target_fixtures)} {league_name} matches...")
+    print(f"[Step 3] Generating {sport} predictions for {len(target_fixtures)} {league_name} matches...")
 
-    # Process in batches of up to 8 matches per Gemini call to stay fast and well within output token limits
     batch_size = 8
     all_prediction_rows: List[Dict[str, Any]] = []
 
@@ -151,38 +193,45 @@ def generate_predictions_for_scheduled() -> int:
                 "Fixture": f"{h_name} vs {a_name}",
             }
 
-            dossier = (
-                f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Fixture: {h_name} (Home) vs {a_name} (Away)\n"
-                f"  - Quant Baseline -> Exp Home: {quant['exp_home_score']}, Exp Away: {quant['exp_away_score']}, "
-                f"Exp Total: {quant['exp_total_score']}, Exp Corners: {quant['exp_total_corners']} "
-                f"(H: {quant['exp_home_corners']} vs A: {quant['exp_away_corners']})\n"
-                f"  - {h_name} Stats: Played={h_stats.get('Played', '?')}, W-D-L={h_stats.get('Wins', '?')}-{h_stats.get('Draws', '?')}-{h_stats.get('Losses', '?')}, "
-                f"For/Ag={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, "
-                f"Last5 Avg={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
-                f"Form={h_stats.get('Form_Last5', '?')}, Corners(F/A)={h_stats.get('Avg_Corners_For', '?')}/{h_stats.get('Avg_Corners_Against', '?')}, "
-                f"News={h_stats.get('Injury_News_Summary', 'None')}\n"
-                f"  - {a_name} Stats: Played={a_stats.get('Played', '?')}, W-D-L={a_stats.get('Wins', '?')}-{a_stats.get('Draws', '?')}-{a_stats.get('Losses', '?')}, "
-                f"For/Ag={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, "
-                f"Last5 Avg={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
-                f"Form={a_stats.get('Form_Last5', '?')}, Corners(F/A)={a_stats.get('Avg_Corners_For', '?')}/{a_stats.get('Avg_Corners_Against', '?')}, "
-                f"News={a_stats.get('Injury_News_Summary', 'None')}"
-            )
+            if sport.lower() == "football":
+                dossier = (
+                    f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Fixture: {h_name} (Home) vs {a_name} (Away)\n"
+                    f"  - Football Quant Baseline -> Exp Home Goals: {quant['exp_home_score']}, Exp Away Goals: {quant['exp_away_score']}, "
+                    f"Exp Total Goals: {quant['exp_total_score']}, Exp Total Corners: {quant['exp_total_corners']} "
+                    f"(H: {quant['exp_home_corners']} vs A: {quant['exp_away_corners']})\n"
+                    f"  - {h_name}: Played={h_stats.get('Played', '?')}, W-D-L={h_stats.get('Wins', '?')}-{h_stats.get('Draws', '?')}-{h_stats.get('Losses', '?')}, "
+                    f"Goals(F/A)={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, "
+                    f"Last5 Avg={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={h_stats.get('Form_Last5', '?')}, Corners(F/A)={h_stats.get('Avg_Corners_For', '?')}/{h_stats.get('Avg_Corners_Against', '?')}, "
+                    f"Squad News={h_stats.get('Injury_News_Summary', 'None')}\n"
+                    f"  - {a_name}: Played={a_stats.get('Played', '?')}, W-D-L={a_stats.get('Wins', '?')}-{a_stats.get('Draws', '?')}-{a_stats.get('Losses', '?')}, "
+                    f"Goals(F/A)={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, "
+                    f"Last5 Avg={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={a_stats.get('Form_Last5', '?')}, Corners(F/A)={a_stats.get('Avg_Corners_For', '?')}/{a_stats.get('Avg_Corners_Against', '?')}, "
+                    f"Squad News={a_stats.get('Injury_News_Summary', 'None')}"
+                )
+            else:
+                dossier = (
+                    f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Matchup: {h_name} (Home) vs {a_name} (Away)\n"
+                    f"  - Basketball Quant Baseline -> Exp Home Pts: {quant['exp_home_score']}, Exp Away Pts: {quant['exp_away_score']}, "
+                    f"Exp Game Total: {quant['exp_total_score']}\n"
+                    f"  - {h_name}: Played={h_stats.get('Played', '?')}, W-L={h_stats.get('Wins', '?')}-{h_stats.get('Losses', '?')}, "
+                    f"Season Pts(F/A)={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, "
+                    f"Last5 Avg Pts={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={h_stats.get('Form_Last5', '?')}, Roster/Injury Report={h_stats.get('Injury_News_Summary', 'None')}\n"
+                    f"  - {a_name}: Played={a_stats.get('Played', '?')}, W-L={a_stats.get('Wins', '?')}-{a_stats.get('Losses', '?')}, "
+                    f"Season Pts(F/A)={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, "
+                    f"Last5 Avg Pts={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={a_stats.get('Form_Last5', '?')}, Roster/Injury Report={a_stats.get('Injury_News_Summary', 'None')}"
+                )
+
             match_dossiers.append(dossier)
 
-        prompt = f"""
-        You are an elite quantitative {sport} analyst. Analyze each matchup below using both the
-        mathematical baseline projections and the clubs' recent form, corner tendencies, and injury news.
-
-        Generate calibrated predictions covering ALL Win options, ALL Goal/Points options, and ALL Corner options
-        for every match listed:
-
-        {chr(10).join(match_dossiers)}
-
-        Rules:
-        - Preserve exact Match_ID strings.
-        - Ensure internal consistency across markets (e.g., if 1X2_Pick is 'Home', Double_Chance should be '1X' or '12' and Draw_No_Bet should be 'Home DNB'; if Over 2.5 is picked, Over 1.5 must also be 'Over 1.5').
-        - For Basketball, set Double_Chance, Goals_OU_1_5/2_5/3_5, and all Corner fields to 'N/A'.
-        """
+        # Route to the dedicated sport-specific prompt
+        if sport.lower() == "football":
+            prompt = _build_football_prediction_prompt(match_dossiers)
+        else:
+            prompt = _build_basketball_prediction_prompt(match_dossiers)
 
         response = generate_with_fallback(
             contents=prompt,

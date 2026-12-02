@@ -7,6 +7,7 @@ from google.genai.errors import APIError
 from src.config import generate_with_fallback
 from src.sheets_db import SheetsDB
 
+# Built-in league directory (Sport -> League Code -> ESPN Slug & Display Name)
 LEAGUE_DIRECTORY = {
     "Football": {
         "PL": {"slug": "eng.1", "name": "Premier League"},
@@ -50,6 +51,10 @@ def _espn_sport_path(sport: str) -> str:
 
 
 def fetch_fixtures_for_window(sport: str, league_code: str, days_ahead: int = 7) -> List[Dict[str, Any]]:
+    """
+    Fetch scheduled (and recent yesterday) fixtures for the chosen sport and league
+    across [yesterday .. today + days_ahead] using ESPN's public scoreboard API.
+    """
     sport_leagues = LEAGUE_DIRECTORY.get(sport, {})
     league_info = sport_leagues.get(league_code)
     if not league_info:
@@ -134,6 +139,7 @@ def fetch_fixtures_for_window(sport: str, league_code: str, days_ahead: int = 7)
 
 
 def fetch_espn_standings(sport: str, league_code: str) -> Dict[str, Dict[str, Any]]:
+    """Fetch official live standings from ESPN's public v2 standings endpoint."""
     league_info = LEAGUE_DIRECTORY.get(sport, {}).get(league_code)
     if not league_info:
         return {}
@@ -172,12 +178,63 @@ def fetch_espn_standings(sport: str, league_code: str) -> Dict[str, Dict[str, An
     return standings_map
 
 
+def _build_football_enrichment_prompt(
+    today_str: str,
+    league_name: str,
+    unique_teams: List[str],
+    standings_context: str,
+) -> str:
+    """Dedicated Football club scouting, corners, and squad injury prompt."""
+    return f"""
+    Today's date is {today_str}. Provide structured current-season Football analytics for
+    these {league_name} clubs: {", ".join(unique_teams)}.
+
+    Verified Live Standings Snapshot:
+    {standings_context}
+
+    Football Scouting Rules:
+    - Return one structured entry per club using the exact club name provided.
+    - Prefer the Verified Live Standings Snapshot numbers where provided.
+    - Provide accurate seasonal average corners won (avg_corners_for) and corners conceded
+      (avg_corners_against) per league match.
+    - Provide recent last-5 league form string (e.g. 'W-D-W-L-W'), avg_for_last5 (goals scored/game),
+      avg_against_last5 (goals conceded/game), and concise key player injury/suspension news.
+    """
+
+
+def _build_basketball_enrichment_prompt(
+    today_str: str,
+    league_name: str,
+    unique_teams: List[str],
+    standings_context: str,
+) -> str:
+    """Dedicated Basketball roster efficiency, pace, and injury report prompt."""
+    return f"""
+    Today's date is {today_str}. Provide structured current-season Basketball analytics for
+    these {league_name} teams: {", ".join(unique_teams)}.
+
+    Verified Live Standings Snapshot:
+    {standings_context}
+
+    Basketball Scouting Rules:
+    - Return one structured entry per team using the exact team name provided.
+    - Prefer the Verified Live Standings Snapshot numbers where provided.
+    - Set draws=0, avg_corners_for=0.0, and avg_corners_against=0.0 since this is Basketball.
+    - Provide recent last-5 game form string (e.g. 'W-W-L-W-L'), avg_for_last5 (points scored/game),
+      avg_against_last5 (points allowed/game), and concise star player injury/rotation status.
+    """
+
+
 def fetch_and_enrich_clubs(
     sport: str,
     league_code: str,
     league_name: str,
     team_names: List[str],
 ) -> List[Dict[str, Any]]:
+    """
+    Combine real-time ESPN standings with sport-specific Gemini structured analysis
+    (using Google Search grounding when permitted on the API tier, with automatic fallback).
+    """
     if not team_names:
         return []
 
@@ -186,30 +243,14 @@ def fetch_and_enrich_clubs(
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     standings_context = "\n".join(
-        f"- {t}: {live_standings[t]}" if t in live_standings else f"- {t}: (lookup current 2026-27 stats)"
+        f"- {t}: {live_standings[t]}" if t in live_standings else f"- {t}: (lookup current season stats)"
         for t in unique_teams
     )
 
-    corner_instruction = (
-        "Include accurate seasonal average corners won (avg_corners_for) and corners conceded "
-        "(avg_corners_against) per league match."
-        if sport.lower() == "football"
-        else "Set draws=0, avg_corners_for=0.0, and avg_corners_against=0.0 since this is Basketball."
-    )
-
-    prompt = f"""
-    Today's date is {today_str}. Provide structured current-season ({league_name}, {sport})
-    analytics for these exact clubs: {", ".join(unique_teams)}.
-
-    Verified Live Standings Snapshot:
-    {standings_context}
-
-    Rules:
-    - Return one structured entry per club using the exact club name provided.
-    - Prefer the Verified Live Standings Snapshot numbers where provided.
-    - {corner_instruction}
-    - Provide realistic recent last-5 form string (e.g. 'W-D-W-L-W'), avg_for_last5, avg_against_last5, and concise injury/team news.
-    """
+    if sport.lower() == "football":
+        prompt = _build_football_enrichment_prompt(today_str, league_name, unique_teams, standings_context)
+    else:
+        prompt = _build_basketball_enrichment_prompt(today_str, league_name, unique_teams, standings_context)
 
     try:
         response = generate_with_fallback(
@@ -263,6 +304,7 @@ def fetch_and_enrich_clubs(
 
 
 def sync_league_data() -> Dict[str, Any]:
+    """End-to-end Step 2 runner: reads Config, fetches fixtures + club intel, writes to Google Sheets."""
     db = SheetsDB()
     cfg = db.get_config()
     sport = cfg.get("SPORT", "Football")
