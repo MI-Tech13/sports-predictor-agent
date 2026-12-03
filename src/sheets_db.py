@@ -38,6 +38,7 @@ TAB_HEADERS: Dict[str, List[str]] = {
         "Status",
         "Actual_Home_Score",
         "Actual_Away_Score",
+        "Actual_HT_Score",
         "Actual_Total_Corners",
         "H2H_Summary",
         "Settled",

@@ -1,19 +1,22 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 import requests
 from src.data_fetcher import LEAGUE_DIRECTORY, _espn_sport_path, sync_league_data
 from src.predictor import generate_predictions_for_scheduled
 from src.sheets_db import SheetsDB
 
 
-def _fetch_match_corners(sport: str, league_code: str, raw_event_id: str) -> str:
-    """Fetch actual total match corners from ESPN's public match summary endpoint (Football only)."""
+def _fetch_match_summary_stats(sport: str, league_code: str, raw_event_id: str) -> Tuple[str, str]:
+    """
+    Fetch (Actual_HT_Score, Actual_Total_Corners) from ESPN's match summary endpoint
+    for completed Football matches (e.g., ('1-0', '11')).
+    """
     if sport.lower() != "football":
-        return "0"
+        return "N/A", "0"
 
     league_info = LEAGUE_DIRECTORY.get(sport, {}).get(league_code)
     if not league_info:
-        return ""
+        return "", ""
 
     sport_path = _espn_sport_path(sport)
     slug = league_info["slug"]
@@ -23,16 +26,72 @@ def _fetch_match_corners(sport: str, league_code: str, raw_event_id: str) -> str
         resp = requests.get(url, params={"event": raw_event_id}, timeout=15)
         resp.raise_for_status()
         data = resp.json()
-        total_corners = 0
-        found = False
-        for team_box in data.get("boxscore", {}).get("teams", []):
-            for stat in team_box.get("statistics", []):
-                if stat.get("name") in ("wonCorners", "corners"):
-                    total_corners += int(float(stat.get("displayValue", 0)))
-                    found = True
-        return str(total_corners) if found else ""
     except Exception:
-        return ""
+        return "", ""
+
+    # 1. Extract Total Corners from team boxscore statistics
+    total_corners = 0
+    corners_found = False
+    for team_box in data.get("boxscore", {}).get("teams", []):
+        for stat in team_box.get("statistics", []):
+            if stat.get("name") in ("wonCorners", "corners"):
+                total_corners += int(float(stat.get("displayValue", 0)))
+                corners_found = True
+    corners_str = str(total_corners) if corners_found else ""
+
+    # 2. Extract First-Half (HT) Score from linescores (period 1)
+    ht_str = ""
+    competitions = data.get("header", {}).get("competitions", [])
+    if competitions:
+        competitors = competitions[0].get("competitors", [])
+        home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+        away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+
+        if home and away:
+            h_lines = home.get("linescores", [])
+            a_lines = away.get("linescores", [])
+            if h_lines and a_lines:
+                try:
+                    h_ht = int(float(h_lines[0].get("value", h_lines[0].get("displayValue", 0))))
+                    a_ht = int(float(a_lines[0].get("value", a_lines[0].get("displayValue", 0))))
+                    ht_str = f"{h_ht}-{a_ht}"
+                except (ValueError, TypeError):
+                    ht_str = ""
+
+            # Fallback: tally 1st-half goals from keyEvents if linescores are absent
+            if not ht_str and "keyEvents" in data:
+                home_id = str(home.get("id", ""))
+                away_id = str(away.get("id", ""))
+                h_ht, a_ht = 0, 0
+                for ev in data.get("keyEvents", []):
+                    ev_type = str(ev.get("type", {}).get("text", "")).lower()
+                    period_num = ev.get("period", {}).get("number", 0)
+                    if "goal" in ev_type and "own" not in ev_type and period_num == 1:
+                        team_id = str(ev.get("team", {}).get("id", ""))
+                        if team_id == home_id:
+                            h_ht += 1
+                        elif team_id == away_id:
+                            a_ht += 1
+                    elif "own goal" in ev_type and period_num == 1:
+                        team_id = str(ev.get("team", {}).get("id", ""))
+                        if team_id == home_id:
+                            a_ht += 1
+                        elif team_id == away_id:
+                            h_ht += 1
+                ht_str = f"{h_ht}-{a_ht}"
+
+    return ht_str, corners_str
+
+
+def _parse_ht_total(ht_score_str: str) -> int | None:
+    """Parse '1-0' into total first-half goals (1), or return None if unavailable."""
+    if "-" not in ht_score_str:
+        return None
+    parts = ht_score_str.split("-", 1)
+    try:
+        return int(parts[0].strip()) + int(parts[1].strip())
+    except ValueError:
+        return None
 
 
 def _grade_prediction(
@@ -40,21 +99,23 @@ def _grade_prediction(
     pred_row: Dict[str, Any],
     home_score: int,
     away_score: int,
+    ht_score_str: str,
     total_corners: str,
 ) -> str:
-    """Evaluate key predicted markets against actual match results."""
+    """Evaluate all predicted markets (including HT_Goals_OU & Corners) against actual results."""
     grades: List[str] = []
     actual_winner = "Home" if home_score > away_score else ("Away" if away_score < home_score else "Draw")
     total_score = home_score + away_score
+    is_football = sport.lower() == "football"
 
-    # 1. Grade 1X2
+    # 1. Grade 1X2 / Moneyline
     pick_1x2 = str(pred_row.get("1X2_Pick", "")).strip()
     if pick_1x2:
         grades.append(f"1X2:{'WON' if pick_1x2 == actual_winner else 'LOST'}")
 
     # 2. Grade Double Chance (Football)
     dc_pick = str(pred_row.get("Double_Chance", "")).strip()
-    if sport.lower() == "football" and dc_pick in ("1X", "12", "X2"):
+    if is_football and dc_pick in ("1X", "12", "X2"):
         dc_won = (
             (dc_pick == "1X" and actual_winner in ("Home", "Draw"))
             or (dc_pick == "12" and actual_winner in ("Home", "Away"))
@@ -62,7 +123,7 @@ def _grade_prediction(
         )
         grades.append(f"DC:{'WON' if dc_won else 'LOST'}")
 
-    # 3. Grade Main Over/Under Line
+    # 3. Grade Main Full-Time Over/Under Line
     ou_main = str(pred_row.get("Goals_Or_Pts_OU_Main", "")).strip()
     parts = ou_main.split()
     if len(parts) >= 2 and parts[0] in ("Over", "Under"):
@@ -73,16 +134,23 @@ def _grade_prediction(
         except ValueError:
             pass
 
-    # 4. Grade BTTS (Football)
+    # 4. Grade First-Half (HT) Over/Under 0.5 Goals (Football)
+    ht_pick = str(pred_row.get("HT_Goals_OU", "")).strip()
+    ht_total = _parse_ht_total(ht_score_str)
+    if is_football and ht_total is not None and ht_pick in ("Over 0.5", "Under 0.5"):
+        ht_won = (ht_total > 0.5) if ht_pick == "Over 0.5" else (ht_total < 0.5)
+        grades.append(f"HT:{'WON' if ht_won else 'LOST'}({ht_score_str})")
+
+    # 5. Grade BTTS (Football)
     btts_pick = str(pred_row.get("BTTS_Pick", "")).strip()
-    if sport.lower() == "football" and btts_pick in ("Yes", "No"):
+    if is_football and btts_pick in ("Yes", "No"):
         both_scored = home_score > 0 and away_score > 0
         btts_won = (btts_pick == "Yes" and both_scored) or (btts_pick == "No" and not both_scored)
         grades.append(f"BTTS:{'WON' if btts_won else 'LOST'}")
 
-    # 5. Grade Corners O/U 9.5 if actual corners are available
+    # 6. Grade Corners O/U 9.5 (Football)
     c_pick = str(pred_row.get("Corners_OU_9_5", "")).strip()
-    if sport.lower() == "football" and total_corners.isdigit() and c_pick in ("Over 9.5", "Under 9.5"):
+    if is_football and total_corners.isdigit() and c_pick in ("Over 9.5", "Under 9.5"):
         c_val = int(total_corners)
         c_won = (c_val > 9.5) if c_pick == "Over 9.5" else (c_val < 9.5)
         grades.append(f"Corners:{'WON' if c_won else 'LOST'}({c_val})")
@@ -93,7 +161,7 @@ def _grade_prediction(
 
 
 def settle_completed_matches() -> int:
-    """Check completed matches, retrieve actual scores/corners, and grade Predictions_Log."""
+    """Check completed matches, retrieve HT scores & corners, and grade Predictions_Log."""
     db = SheetsDB()
     cfg = db.get_config()
     sport = cfg.get("SPORT", "Football")
@@ -132,17 +200,26 @@ def settle_completed_matches() -> int:
         except (ValueError, TypeError):
             continue
 
+        ht_str = str(fx.get("Actual_HT_Score", "")).strip()
         corners_str = str(fx.get("Actual_Total_Corners", "")).strip()
-        if not corners_str:
-            corners_str = _fetch_match_corners(sport, league_code, raw_event_id)
 
+        if not ht_str or not corners_str:
+            fetched_ht, fetched_corners = _fetch_match_summary_stats(sport, league_code, raw_event_id)
+            if not ht_str:
+                ht_str = fetched_ht
+            if not corners_str:
+                corners_str = fetched_corners
+
+        fx["Actual_HT_Score"] = ht_str
         fx["Actual_Total_Corners"] = corners_str
         fx["Settled"] = "YES"
         updated_fixtures.append(fx)
 
         if m_id in preds_lookup:
             pred_row = preds_lookup[m_id]
-            pred_row["Outcome_Grade"] = _grade_prediction(sport, pred_row, h_score, a_score, corners_str)
+            pred_row["Outcome_Grade"] = _grade_prediction(
+                sport, pred_row, h_score, a_score, ht_str, corners_str
+            )
             updated_preds.append(pred_row)
 
     if updated_fixtures:
