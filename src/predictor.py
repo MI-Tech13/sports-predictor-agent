@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Literal
 from pydantic import BaseModel, Field
 from google.genai import types
@@ -28,7 +29,7 @@ class FootballMatchPrediction(BaseModel):
     )
     confidence_score: int = Field(description="Overall prediction confidence from 1 to 100")
     tactical_reasoning: str = Field(
-        description="2-3 sentence Football tactical justification citing venue splits, form, standings, H2H, and injuries"
+        description="2-3 sentence Football tactical justification citing venue splits, combined stats, multi-comp form, standings, and H2H"
     )
 
 
@@ -48,7 +49,7 @@ class BasketballMatchPrediction(BaseModel):
     both_teams_100_plus: Literal["Yes", "No"] = Field(description="Whether both teams will score 100 or more points")
     confidence_score: int = Field(description="Overall prediction confidence from 1 to 100")
     tactical_reasoning: str = Field(
-        description="2-3 sentence Basketball analytical justification citing offensive/defensive efficiency, pace, form, and roster injuries"
+        description="2-3 sentence Basketball analytical justification citing home/away splits, efficiency, pace, form, and roster injuries"
     )
 
 
@@ -63,12 +64,29 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _parse_venue_avg(split_str: str, default_for: float, default_ag: float) -> tuple[float, float]:
+    """Extract venue average scored/conceded from strings like 'Avg:2.25/0.75' or 'Avg GF:2.25 GA:0.75'."""
+    m_pair = re.search(r"Avg[:\s]+(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", split_str, re.I)
+    if m_pair:
+        return float(m_pair.group(1)), float(m_pair.group(2))
+    m_gf = re.search(r"GF[:\s]+(\d+(?:\.\d+)?)", split_str, re.I)
+    m_ga = re.search(r"GA[:\s]+(\d+(?:\.\d+)?)", split_str, re.I)
+    if m_gf and m_ga:
+        return float(m_gf.group(1)), float(m_ga.group(1))
+    return default_for, default_ag
+
+
 def _compute_quantitative_baseline(
     sport: str,
     home_stats: Dict[str, Any],
     away_stats: Dict[str, Any],
 ) -> Dict[str, float]:
-    """Compute pre-LLM mathematical baselines for expected goals/points and corners."""
+    """
+    Compute pre-LLM mathematical baselines weighting:
+    - 45% Venue-Specific Splits (Home-only for Home team, Away-only for Away team)
+    - 35% Combined Season Baseline
+    - 20% Recent Multi-Competition Form
+    """
     h_played = max(int(_safe_float(home_stats.get("Played"), 1)), 1)
     a_played = max(int(_safe_float(away_stats.get("Played"), 1)), 1)
 
@@ -77,20 +95,26 @@ def _compute_quantitative_baseline(
     a_season_for = _safe_float(away_stats.get("Goals_Or_Pts_For")) / a_played
     a_season_ag = _safe_float(away_stats.get("Goals_Or_Pts_Against")) / a_played
 
+    h_venue_for, h_venue_ag = _parse_venue_avg(
+        str(home_stats.get("Home_Split_Stats", "")), h_season_for, h_season_ag
+    )
+    a_venue_for, a_venue_ag = _parse_venue_avg(
+        str(away_stats.get("Away_Split_Stats", "")), a_season_for, a_season_ag
+    )
+
     h_l5_for = _safe_float(home_stats.get("Avg_For_Last5"), h_season_for)
     h_l5_ag = _safe_float(home_stats.get("Avg_Against_Last5"), h_season_ag)
     a_l5_for = _safe_float(away_stats.get("Avg_For_Last5"), a_season_for)
     a_l5_ag = _safe_float(away_stats.get("Avg_Against_Last5"), a_season_ag)
 
-    # Blend 50% season rate + 50% recent last-5 form
-    h_att = 0.5 * h_season_for + 0.5 * h_l5_for
-    h_def = 0.5 * h_season_ag + 0.5 * h_l5_ag
-    a_att = 0.5 * a_season_for + 0.5 * a_l5_for
-    a_def = 0.5 * a_season_ag + 0.5 * a_l5_ag
+    h_att = 0.45 * h_venue_for + 0.35 * h_season_for + 0.20 * h_l5_for
+    h_def = 0.45 * h_venue_ag + 0.35 * h_season_ag + 0.20 * h_l5_ag
+    a_att = 0.45 * a_venue_for + 0.35 * a_season_for + 0.20 * a_l5_for
+    a_def = 0.45 * a_venue_ag + 0.35 * a_season_ag + 0.20 * a_l5_ag
 
     if sport.lower() == "football":
-        exp_home = round(((h_att + a_def) / 2.0) * 1.12, 2)  # +12% home pitch advantage
-        exp_away = round(((a_att + h_def) / 2.0) * 0.94, 2)
+        exp_home = round((h_att + a_def) / 2.0, 2)
+        exp_away = round((a_att + h_def) / 2.0, 2)
 
         h_c_for = _safe_float(home_stats.get("Avg_Corners_For"), 5.0)
         h_c_ag = _safe_float(home_stats.get("Avg_Corners_Against"), 5.0)
@@ -101,8 +125,8 @@ def _compute_quantitative_baseline(
         exp_away_corners = round((a_c_for + h_c_ag) / 2.0, 2)
         exp_total_corners = round(exp_home_corners + exp_away_corners, 2)
     else:
-        exp_home = round(((h_att + a_def) / 2.0) + 2.5, 1)  # +2.5 pts home court edge
-        exp_away = round(((a_att + h_def) / 2.0) - 1.0, 1)
+        exp_home = round(((h_att + a_def) / 2.0) + 1.5, 1)
+        exp_away = round(((a_att + h_def) / 2.0) - 0.5, 1)
         exp_home_corners = 0.0
         exp_away_corners = 0.0
         exp_total_corners = 0.0
@@ -148,8 +172,8 @@ def _build_football_prediction_prompt(match_dossiers: List[str]) -> str:
 def _build_basketball_prediction_prompt(match_dossiers: List[str]) -> str:
     """Dedicated quantitative Basketball prediction prompt."""
     return f"""
-    You are an elite quantitative Basketball analyst. Evaluate each matchup below using offensive and
-    defensive points-per-game efficiency, last-5 scoring momentum, home-court advantage, pace, and
+    You are an elite quantitative Basketball analyst. Evaluate each matchup below using home/away scoring
+    splits, offensive and defensive points-per-game efficiency, last-5 scoring momentum, pace, and
     star player injury availability.
 
     {chr(10).join(match_dossiers)}
@@ -225,38 +249,33 @@ def generate_predictions_for_scheduled() -> int:
             if is_football:
                 dossier = (
                     f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Fixture: {h_name} (Home) vs {a_name} (Away)\n"
-                    f"  - Football Quant Baseline -> Exp Home Goals: {quant['exp_home_score']}, Exp Away Goals: {quant['exp_away_score']}, "
+                    f"  - Quant Baseline -> Exp Home Goals: {quant['exp_home_score']}, Exp Away Goals: {quant['exp_away_score']}, "
                     f"Exp Total Goals: {quant['exp_total_score']}, Exp Total Corners: {quant['exp_total_corners']} "
                     f"(H: {quant['exp_home_corners']} vs A: {quant['exp_away_corners']})\n"
-                    f"  - {h_name}: Played={h_stats.get('Played', '?')}, W-D-L={h_stats.get('Wins', '?')}-{h_stats.get('Draws', '?')}-{h_stats.get('Losses', '?')}, "
-                    f"Goals(F/A)={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, "
-                    f"Last5 Avg={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
-                    f"Form={h_stats.get('Form_Last5', '?')}, Corners(F/A)={h_stats.get('Avg_Corners_For', '?')}/{h_stats.get('Avg_Corners_Against', '?')}, "
-                    f"Squad News={h_stats.get('Injury_News_Summary', 'None')}\n"
-                    f"  - {a_name}: Played={a_stats.get('Played', '?')}, W-D-L={a_stats.get('Wins', '?')}-{a_stats.get('Draws', '?')}-{a_stats.get('Losses', '?')}, "
-                    f"Goals(F/A)={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, "
-                    f"Last5 Avg={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
-                    f"Form={a_stats.get('Form_Last5', '?')}, Corners(F/A)={a_stats.get('Avg_Corners_For', '?')}/{a_stats.get('Avg_Corners_Against', '?')}, "
-                    f"Squad News={a_stats.get('Injury_News_Summary', 'None')}"
+                    f"  - [Priority 1 Venue Splits] {h_name} (Home-only): {h_stats.get('Home_Split_Stats', 'N/A')} | HT Rates: {h_stats.get('HT_Goal_Rates', 'N/A')}\n"
+                    f"  - [Priority 1 Venue Splits] {a_name} (Away-only): {a_stats.get('Away_Split_Stats', 'N/A')} | HT Rates: {a_stats.get('HT_Goal_Rates', 'N/A')}\n"
+                    f"  - [Priority 2 Combined Season] {h_name}: Played={h_stats.get('Played', '?')}, W-D-L={h_stats.get('Wins', '?')}-{h_stats.get('Draws', '?')}-{h_stats.get('Losses', '?')}, Goals={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, Corners={h_stats.get('Avg_Corners_For', '?')}/{h_stats.get('Avg_Corners_Against', '?')}\n"
+                    f"  - [Priority 2 Combined Season] {a_name}: Played={a_stats.get('Played', '?')}, W-D-L={a_stats.get('Wins', '?')}-{a_stats.get('Draws', '?')}-{a_stats.get('Losses', '?')}, Goals={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, Corners={a_stats.get('Avg_Corners_For', '?')}/{a_stats.get('Avg_Corners_Against', '?')}\n"
+                    f"  - [Priority 3 Multi-Comp Form] {h_name}: Form={h_stats.get('Form_Last5', '?')} (Avg {h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}) | {a_name}: Form={a_stats.get('Form_Last5', '?')} (Avg {a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')})\n"
+                    f"  - [Priority 4 Standings & News] {h_name} (Rank #{h_stats.get('League_Rank', '?')}): {h_stats.get('Injury_News_Summary', 'None')} | {a_name} (Rank #{a_stats.get('League_Rank', '?')}): {a_stats.get('Injury_News_Summary', 'None')}\n"
+                    f"  - [Priority 5 H2H History] {fx.get('H2H_Summary', 'No H2H data')}"
                 )
             else:
                 dossier = (
                     f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Matchup: {h_name} (Home) vs {a_name} (Away)\n"
                     f"  - Basketball Quant Baseline -> Exp Home Pts: {quant['exp_home_score']}, Exp Away Pts: {quant['exp_away_score']}, "
                     f"Exp Game Total: {quant['exp_total_score']}\n"
-                    f"  - {h_name}: Played={h_stats.get('Played', '?')}, W-L={h_stats.get('Wins', '?')}-{h_stats.get('Losses', '?')}, "
-                    f"Season Pts(F/A)={h_stats.get('Goals_Or_Pts_For', '?')}/{h_stats.get('Goals_Or_Pts_Against', '?')}, "
-                    f"Last5 Avg Pts={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
-                    f"Form={h_stats.get('Form_Last5', '?')}, Roster/Injury Report={h_stats.get('Injury_News_Summary', 'None')}\n"
-                    f"  - {a_name}: Played={a_stats.get('Played', '?')}, W-L={a_stats.get('Wins', '?')}-{a_stats.get('Losses', '?')}, "
-                    f"Season Pts(F/A)={a_stats.get('Goals_Or_Pts_For', '?')}/{a_stats.get('Goals_Or_Pts_Against', '?')}, "
-                    f"Last5 Avg Pts={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
-                    f"Form={a_stats.get('Form_Last5', '?')}, Roster/Injury Report={a_stats.get('Injury_News_Summary', 'None')}"
+                    f"  - {h_name} (Rank #{h_stats.get('League_Rank', '?')}): {h_stats.get('Home_Split_Stats', '')} | Overall W-L={h_stats.get('Wins', '?')}-{h_stats.get('Losses', '?')}, "
+                    f"Last5 Avg={h_stats.get('Avg_For_Last5', '?')}/{h_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={h_stats.get('Form_Last5', '?')}, Roster News={h_stats.get('Injury_News_Summary', 'None')}\n"
+                    f"  - {a_name} (Rank #{a_stats.get('League_Rank', '?')}): {a_stats.get('Away_Split_Stats', '')} | Overall W-L={a_stats.get('Wins', '?')}-{a_stats.get('Losses', '?')}, "
+                    f"Last5 Avg={a_stats.get('Avg_For_Last5', '?')}/{a_stats.get('Avg_Against_Last5', '?')}, "
+                    f"Form={a_stats.get('Form_Last5', '?')}, Roster News={a_stats.get('Injury_News_Summary', 'None')}\n"
+                    f"  - H2H History: {fx.get('H2H_Summary', 'No H2H data')}"
                 )
 
             match_dossiers.append(dossier)
 
-        # Select isolated prompt & Pydantic schema by sport
         if is_football:
             prompt = _build_football_prediction_prompt(match_dossiers)
             schema_cls = FootballBatchPredictions
