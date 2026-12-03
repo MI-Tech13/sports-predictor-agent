@@ -10,11 +10,36 @@ from src.sheets_db import SheetsDB
 # Built-in league directory (Sport -> League Code -> ESPN Slug & Display Name)
 LEAGUE_DIRECTORY = {
     "Football": {
-        "PL": {"slug": "eng.1", "name": "Premier League"},
-        "LL": {"slug": "esp.1", "name": "La Liga"},
-        "BL": {"slug": "ger.1", "name": "Bundesliga"},
-        "SA": {"slug": "ita.1", "name": "Serie A"},
-        "L1": {"slug": "fra.1", "name": "Ligue 1"},
+        # England
+        "PL": {"slug": "eng.1", "name": "Premier League (England)"},
+        "ELC": {"slug": "eng.2", "name": "EFL Championship (England)"},
+        "EL1": {"slug": "eng.3", "name": "EFL League One (England)"},
+        "EL2": {"slug": "eng.4", "name": "EFL League Two (England)"},
+        # Spain
+        "LL": {"slug": "esp.1", "name": "La Liga (Spain)"},
+        "LL2": {"slug": "esp.2", "name": "La Liga 2 (Spain)"},
+        # Germany
+        "BL": {"slug": "ger.1", "name": "Bundesliga (Germany)"},
+        "BL2": {"slug": "ger.2", "name": "2. Bundesliga (Germany)"},
+        # Italy
+        "SA": {"slug": "ita.1", "name": "Serie A (Italy)"},
+        "SB": {"slug": "ita.2", "name": "Serie B (Italy)"},
+        # France
+        "L1": {"slug": "fra.1", "name": "Ligue 1 (France)"},
+        # Belgium
+        "BEL": {"slug": "bel.1", "name": "Belgian Pro League (Belgium)"},
+        # Scotland
+        "SCO": {"slug": "sco.1", "name": "Scottish Premiership (Scotland)"},
+        # Netherlands
+        "NED1": {"slug": "ned.1", "name": "Eredivisie (Netherlands)"},
+        "NED2": {"slug": "ned.2", "name": "Eerste Divisie (Netherlands)"},
+        # Denmark
+        "DEN": {"slug": "den.1", "name": "Danish Superliga (Denmark)"},
+        # Turkey
+        "TUR": {"slug": "tur.1", "name": "Turkish Süper Lig (Turkey)"},
+        # Sweden
+        "SWE": {"slug": "swe.1", "name": "Swedish Allsvenskan (Sweden)"},
+        # Continental & Local
         "UCL": {"slug": "uefa.champions", "name": "UEFA Champions League"},
         "NPFL": {"slug": "nga.1", "name": "Nigeria Premier Football League"},
     },
@@ -212,7 +237,6 @@ def fetch_espn_standings(sport: str, league_code: str) -> Dict[str, Dict[str, An
                     for s in entry.get("stats", [])
                 }
 
-                # Extract ESPN home & away summary strings if available (e.g. '6-1-1' or '12-3')
                 home_rec = stats_disp.get("home") or stats_disp.get("Home") or ""
                 away_rec = stats_disp.get("road") or stats_disp.get("away") or stats_disp.get("Away") or ""
 
