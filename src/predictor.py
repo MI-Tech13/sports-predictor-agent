@@ -1,32 +1,59 @@
-from typing import Any, Dict, List
-import pandas as pd
+from typing import Any, Dict, List, Literal
 from pydantic import BaseModel, Field
 from google.genai import types
 from src.config import generate_with_fallback
 from src.sheets_db import SheetsDB
 
 
-class MatchPredictionOutput(BaseModel):
+# =========================================================
+# 1. DEDICATED FOOTBALL PYDANTIC OUTPUT SCHEMA
+# =========================================================
+class FootballMatchPrediction(BaseModel):
     match_id: str = Field(description="Exact Match_ID provided in the prompt")
-    one_x_two_pick: str = Field(description="Football: 'Home', 'Draw', or 'Away'. Basketball: 'Home' or 'Away'")
-    one_x_two_probs: str = Field(description="Probability split e.g. 'H: 55% | D: 24% | A: 21%' or 'H: 62% | A: 38%'")
-    double_chance: str = Field(description="Football: '1X', '12', or 'X2'. Basketball: 'N/A'")
-    draw_no_bet: str = Field(description="Football: 'Home DNB' or 'Away DNB'. Basketball: Moneyline/Spread pick e.g. 'Home -3.5'")
-    goals_or_pts_ou_main: str = Field(description="Primary total line pick e.g. 'Over 2.5 Goals' or 'Over 224.5 Points'")
-    goals_ou_1_5: str = Field(description="Football: 'Over 1.5' or 'Under 1.5'. Basketball: 'N/A'")
-    goals_ou_2_5: str = Field(description="Football: 'Over 2.5' or 'Under 2.5'. Basketball: 'N/A'")
-    goals_ou_3_5: str = Field(description="Football: 'Over 3.5' or 'Under 3.5'. Basketball: 'N/A'")
-    btts_pick: str = Field(description="Football: 'Yes' or 'No'. Basketball: 'Both Teams 100+ Pts: Yes' or 'Both Teams 100+ Pts: No'")
-    corners_ou_8_5: str = Field(description="Football: 'Over 8.5' or 'Under 8.5'. Basketball: 'N/A'")
-    corners_ou_9_5: str = Field(description="Football: 'Over 9.5' or 'Under 9.5'. Basketball: 'N/A'")
-    corners_ou_10_5: str = Field(description="Football: 'Over 10.5' or 'Under 10.5'. Basketball: 'N/A'")
-    most_corners_pick: str = Field(description="Football: 'Home Most Corners', 'Away Most Corners', or 'Tie'. Basketball: 'N/A'")
+    one_x_two_pick: Literal["Home", "Draw", "Away"] = Field(description="3-way match result pick")
+    one_x_two_probs: str = Field(description="3-way probability split e.g. 'H: 54% | D: 25% | A: 21%'")
+    double_chance: Literal["1X", "12", "X2"] = Field(description="Double chance selection")
+    draw_no_bet: Literal["Home DNB", "Away DNB"] = Field(description="Draw No Bet selection")
+    goals_ou_main: str = Field(description="Primary total goals line e.g. 'Over 2.5 Goals' or 'Under 2.5 Goals'")
+    ht_goals_ou: Literal["Over 0.5", "Under 0.5"] = Field(description="First Half (HT) Over/Under 0.5 goals")
+    goals_ou_1_5: Literal["Over 1.5", "Under 1.5"] = Field(description="Full-Time Over/Under 1.5 match goals")
+    goals_ou_2_5: Literal["Over 2.5", "Under 2.5"] = Field(description="Full-Time Over/Under 2.5 match goals")
+    goals_ou_3_5: Literal["Over 3.5", "Under 3.5"] = Field(description="Full-Time Over/Under 3.5 match goals")
+    btts_pick: Literal["Yes", "No"] = Field(description="Both Teams To Score pick")
+    corners_ou_8_5: Literal["Over 8.5", "Under 8.5"] = Field(description="Over/Under 8.5 total match corners")
+    corners_ou_9_5: Literal["Over 9.5", "Under 9.5"] = Field(description="Over/Under 9.5 total match corners")
+    corners_ou_10_5: Literal["Over 10.5", "Under 10.5"] = Field(description="Over/Under 10.5 total match corners")
+    most_corners_pick: Literal["Home Most Corners", "Away Most Corners", "Tie"] = Field(
+        description="Team expected to win more corners"
+    )
     confidence_score: int = Field(description="Overall prediction confidence from 1 to 100")
-    tactical_reasoning: str = Field(description="2-3 sentence analytical justification citing sport-specific metrics, form, and injuries")
+    tactical_reasoning: str = Field(
+        description="2-3 sentence Football tactical justification citing venue splits, form, standings, H2H, and injuries"
+    )
 
 
-class BatchPredictions(BaseModel):
-    predictions: List[MatchPredictionOutput]
+class FootballBatchPredictions(BaseModel):
+    predictions: List[FootballMatchPrediction]
+
+
+# =========================================================
+# 2. DEDICATED BASKETBALL PYDANTIC OUTPUT SCHEMA (NO SOCCER FIELDS)
+# =========================================================
+class BasketballMatchPrediction(BaseModel):
+    match_id: str = Field(description="Exact Match_ID provided in the prompt")
+    moneyline_pick: Literal["Home", "Away"] = Field(description="2-way Moneyline winner pick")
+    win_probs: str = Field(description="2-way win probability split summing to 100% e.g. 'H: 63% | A: 37%'")
+    spread_pick: str = Field(description="Point spread / handicap lean e.g. 'Home -4.5' or 'Away +3.5'")
+    total_points_ou: str = Field(description="Projected Game Total Points line e.g. 'Over 226.5 Points' or 'Under 215.5 Points'")
+    both_teams_100_plus: Literal["Yes", "No"] = Field(description="Whether both teams will score 100 or more points")
+    confidence_score: int = Field(description="Overall prediction confidence from 1 to 100")
+    tactical_reasoning: str = Field(
+        description="2-3 sentence Basketball analytical justification citing offensive/defensive efficiency, pace, form, and roster injuries"
+    )
+
+
+class BasketballBatchPredictions(BaseModel):
+    predictions: List[BasketballMatchPrediction]
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -91,9 +118,9 @@ def _compute_quantitative_baseline(
 
 
 def _build_football_prediction_prompt(match_dossiers: List[str]) -> str:
-    """Dedicated quantitative Football (Soccer) prediction prompt."""
+    """Dedicated quantitative Football prediction prompt with 5-tier analytical hierarchy."""
     return f"""
-    You are an elite quantitative {sport} analyst focused on high-probability value picks across all global leagues.
+    You are an elite quantitative Football analyst focused on high-probability value picks across all global leagues.
     Analyze each matchup below using the provided mathematical baseline projections, venue-specific splits, recent form, league standings, and head-to-head history.
 
     {chr(10).join(match_dossiers)}
@@ -108,10 +135,13 @@ def _build_football_prediction_prompt(match_dossiers: List[str]) -> str:
     Rules:
     - Preserve exact Match_ID strings.
     - Prioritize capital preservation: if venue splits (Priority 1) and combined stats (Priority 2) conflict, or if exp_total_score is between 2.2 and 2.6 in Football, lean toward safer 'Double_Chance' ('1X' or 'X2') and conservative goal lines ('Under 3.5' or 'Over 1.5' when HT/FT 0.5–1.5 rates exceed 75%) rather than risky straight 'Draw' picks.
-    - Half-Time & Low-Line Goal Logic: Only recommend 'Over 1.5' or 'HT Over 0.5' when the Home team's home scoring/conceding rates and Away team's away scoring/conceding rates align strongly with historical Over 0.5/1.5 frequencies.
-    - Only assign Confidence_Score above 80 when Primary Venue Splits (4a), Combined Stats (4b), and Last 5–10 Form (2) align strongly with the quantitative baseline.
-    - Ensure strict internal consistency across all markets (e.g., if 'Over 2.5' is selected, 'Over 1.5' must also be 'Over 1.5'; if '1' is selected, Double_Chance must align with '1X' or '12').
-    - For non-Football sports (e.g., Basketball), set Double_Chance, Goals_OU_1_5/2_5/3_5, HT_Goals_OU, and all Corner fields to 'N/A'.
+    - Half-Time & Low-Line Goal Logic: Only recommend 'Over 1.5' or 'ht_goals_ou' = 'Over 0.5' when the Home team's home scoring/conceding rates and Away team's away scoring/conceding rates align strongly with historical Over 0.5/1.5 frequencies.
+    - Only assign confidence_score above 80 when Primary Venue Splits (Priority 1), Combined Stats (Priority 2), and Last 5–10 Form (Priority 3) align strongly with the quantitative baseline.
+    - Ensure strict internal consistency across all markets:
+      * If goals_ou_3_5 is 'Over 3.5', both goals_ou_2_5 and goals_ou_1_5 must be 'Over'; if goals_ou_1_5 is 'Under 1.5', both goals_ou_2_5 and goals_ou_3_5 must be 'Under'.
+      * If one_x_two_pick is 'Home', double_chance must be '1X' or '12' and draw_no_bet must be 'Home DNB'.
+      * If one_x_two_pick is 'Away', double_chance must be 'X2' or '12' and draw_no_bet must be 'Away DNB'.
+      * If corners_ou_10_5 is 'Over 10.5', both 9.5 and 8.5 must be 'Over'; if corners_ou_8_5 is 'Under 8.5', both 9.5 and 10.5 must be 'Under'.
     """
 
 
@@ -126,24 +156,23 @@ def _build_basketball_prediction_prompt(match_dossiers: List[str]) -> str:
 
     Basketball Prediction Rules:
     - Preserve exact Match_ID strings.
-    - 1X2_Pick represents the Moneyline Winner and MUST be either 'Home' or 'Away' (no Draws in Basketball).
-    - 1X2_Probs must show a 2-way win probability split summing to 100% (e.g., 'H: 64% | A: 36%').
-    - Draw_No_Bet should express your recommended Point Spread / Handicap lean (e.g., 'Home -4.5' or 'Away +3.5').
-    - Goals_Or_Pts_OU_Main must specify the projected Game Total Points line and direction (e.g., 'Over 226.5 Points' or 'Under 214.5 Points').
-    - BTTS_Pick must evaluate team scoring depth as 'Both Teams 100+ Pts: Yes' or 'Both Teams 100+ Pts: No'.
-    - Set all soccer-only fields (Double_Chance, Goals_OU_1_5, Goals_OU_2_5, Goals_OU_3_5, Corners_OU_8_5, Corners_OU_9_5, Corners_OU_10_5, Most_Corners_Pick) strictly to 'N/A'.
+    - moneyline_pick must be 'Home' or 'Away', with win_probs summing to 100% (e.g. 'H: 64% | A: 36%').
+    - spread_pick must align with your projected scoring margin (e.g. 'Home -4.5' or 'Away +3.5').
+    - total_points_ou must specify the projected Game Total Points line and direction (e.g. 'Over 226.5 Points' or 'Under 214.5 Points').
+    - both_teams_100_plus must reflect whether both teams project above 100 points ('Yes' or 'No').
     """
 
 
 def generate_predictions_for_scheduled() -> int:
     """
     Compare Home vs Away club stats for all Scheduled fixtures in the active league
-    and write full multi-market predictions into 'Predictions_Log'.
+    using sport-isolated prompts and Pydantic schemas, then write to 'Predictions_Log'.
     """
     db = SheetsDB()
     cfg = db.get_config()
     sport = cfg.get("SPORT", "Football")
     league_name = cfg.get("LEAGUE_NAME", "Premier League")
+    is_football = sport.lower() == "football"
 
     fixtures_df = db.get_table_df("Fixtures_Raw")
     clubs_df = db.get_table_df("Clubs_DB")
@@ -193,7 +222,7 @@ def generate_predictions_for_scheduled() -> int:
                 "Fixture": f"{h_name} vs {a_name}",
             }
 
-            if sport.lower() == "football":
+            if is_football:
                 dossier = (
                     f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Fixture: {h_name} (Home) vs {a_name} (Away)\n"
                     f"  - Football Quant Baseline -> Exp Home Goals: {quant['exp_home_score']}, Exp Away Goals: {quant['exp_away_score']}, "
@@ -227,49 +256,81 @@ def generate_predictions_for_scheduled() -> int:
 
             match_dossiers.append(dossier)
 
-        # Route to the dedicated sport-specific prompt
-        if sport.lower() == "football":
+        # Select isolated prompt & Pydantic schema by sport
+        if is_football:
             prompt = _build_football_prediction_prompt(match_dossiers)
+            schema_cls = FootballBatchPredictions
         else:
             prompt = _build_basketball_prediction_prompt(match_dossiers)
+            schema_cls = BasketballBatchPredictions
 
         response = generate_with_fallback(
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=BatchPredictions,
+                response_schema=schema_cls,
                 temperature=0.2,
             ),
         )
 
-        parsed: BatchPredictions = response.parsed
-        for pred in parsed.predictions:
-            meta = fixture_meta.get(pred.match_id)
-            if not meta:
-                continue
-
-            all_prediction_rows.append({
-                "Match_ID": pred.match_id,
-                "Match_Date": meta["Match_Date"],
-                "League": meta["League"],
-                "Fixture": meta["Fixture"],
-                "1X2_Pick": pred.one_x_two_pick,
-                "1X2_Probs": pred.one_x_two_probs,
-                "Double_Chance": pred.double_chance,
-                "Draw_No_Bet": pred.draw_no_bet,
-                "Goals_Or_Pts_OU_Main": pred.goals_or_pts_ou_main,
-                "Goals_OU_1_5": pred.goals_ou_1_5,
-                "Goals_OU_2_5": pred.goals_ou_2_5,
-                "Goals_OU_3_5": pred.goals_ou_3_5,
-                "BTTS_Pick": pred.btts_pick,
-                "Corners_OU_8_5": pred.corners_ou_8_5,
-                "Corners_OU_9_5": pred.corners_ou_9_5,
-                "Corners_OU_10_5": pred.corners_ou_10_5,
-                "Most_Corners_Pick": pred.most_corners_pick,
-                "Confidence_Score": pred.confidence_score,
-                "Tactical_Reasoning": pred.tactical_reasoning,
-                "Outcome_Grade": "PENDING",
-            })
+        if is_football:
+            parsed_fb: FootballBatchPredictions = response.parsed
+            for pred in parsed_fb.predictions:
+                meta = fixture_meta.get(pred.match_id)
+                if not meta:
+                    continue
+                all_prediction_rows.append({
+                    "Match_ID": pred.match_id,
+                    "Match_Date": meta["Match_Date"],
+                    "League": meta["League"],
+                    "Fixture": meta["Fixture"],
+                    "1X2_Pick": pred.one_x_two_pick,
+                    "1X2_Probs": pred.one_x_two_probs,
+                    "Double_Chance": pred.double_chance,
+                    "Draw_No_Bet": pred.draw_no_bet,
+                    "Goals_Or_Pts_OU_Main": pred.goals_ou_main,
+                    "HT_Goals_OU": pred.ht_goals_ou,
+                    "Goals_OU_1_5": pred.goals_ou_1_5,
+                    "Goals_OU_2_5": pred.goals_ou_2_5,
+                    "Goals_OU_3_5": pred.goals_ou_3_5,
+                    "BTTS_Pick": pred.btts_pick,
+                    "Corners_OU_8_5": pred.corners_ou_8_5,
+                    "Corners_OU_9_5": pred.corners_ou_9_5,
+                    "Corners_OU_10_5": pred.corners_ou_10_5,
+                    "Most_Corners_Pick": pred.most_corners_pick,
+                    "Confidence_Score": pred.confidence_score,
+                    "Tactical_Reasoning": pred.tactical_reasoning,
+                    "Outcome_Grade": "PENDING",
+                })
+        else:
+            parsed_bb: BasketballBatchPredictions = response.parsed
+            for pred in parsed_bb.predictions:
+                meta = fixture_meta.get(pred.match_id)
+                if not meta:
+                    continue
+                all_prediction_rows.append({
+                    "Match_ID": pred.match_id,
+                    "Match_Date": meta["Match_Date"],
+                    "League": meta["League"],
+                    "Fixture": meta["Fixture"],
+                    "1X2_Pick": pred.moneyline_pick,
+                    "1X2_Probs": pred.win_probs,
+                    "Double_Chance": "N/A",
+                    "Draw_No_Bet": pred.spread_pick,
+                    "Goals_Or_Pts_OU_Main": pred.total_points_ou,
+                    "HT_Goals_OU": "N/A",
+                    "Goals_OU_1_5": "N/A",
+                    "Goals_OU_2_5": "N/A",
+                    "Goals_OU_3_5": "N/A",
+                    "BTTS_Pick": f"Both Teams 100+ Pts: {pred.both_teams_100_plus}",
+                    "Corners_OU_8_5": "N/A",
+                    "Corners_OU_9_5": "N/A",
+                    "Corners_OU_10_5": "N/A",
+                    "Most_Corners_Pick": "N/A",
+                    "Confidence_Score": pred.confidence_score,
+                    "Tactical_Reasoning": pred.tactical_reasoning,
+                    "Outcome_Grade": "PENDING",
+                })
 
     saved_count = db.upsert_rows("Predictions_Log", "Match_ID", all_prediction_rows)
     db.stamp_last_updated()
