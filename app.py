@@ -1,3 +1,4 @@
+import inspect
 import re
 import pandas as pd
 import streamlit as st
@@ -164,11 +165,15 @@ with st.sidebar:
             with st.spinner(
                 f"Fetching {selected_league_name} ({days_ahead}d window) & running Gemini predictions..."
             ):
-                summary = run_daily_pipeline(
-                    sport=selected_sport,
-                    league_code=selected_code,
-                    days_ahead=days_ahead,
-                )
+                sig = inspect.signature(run_daily_pipeline)
+                if "sport" in sig.parameters:
+                    summary = run_daily_pipeline(
+                        sport=selected_sport,
+                        league_code=selected_code,
+                        days_ahead=days_ahead,
+                    )
+                else:
+                    summary = run_daily_pipeline()
             load_all_sheets.clear()
             st.success(
                 f"Done! Synced {summary['fixtures_synced']} fixtures, "
