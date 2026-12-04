@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import requests
 from pydantic import BaseModel, Field
 from google.genai import types
@@ -122,7 +122,8 @@ def _espn_sport_path(sport: str) -> str:
 def fetch_fixtures_for_window(sport: str, league_code: str, days_ahead: int = 7) -> List[Dict[str, Any]]:
     """
     Fetch scheduled (and recent yesterday) fixtures for the chosen sport and league
-    across [yesterday .. today + days_ahead] using ESPN's public scoreboard API.
+    across [yesterday .. today + days_ahead] using daily YYYYMMDD queries on ESPN's
+    scoreboard API so dense 24-team leagues never hit the 100-event monthly cap.
     """
     sport_leagues = LEAGUE_DIRECTORY.get(sport, {})
     league_info = sport_leagues.get(league_code)
@@ -137,23 +138,18 @@ def fetch_fixtures_for_window(sport: str, league_code: str, days_ahead: int = 7)
     start_dt = (now_utc - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     end_dt = (now_utc + timedelta(days=int(days_ahead))).replace(hour=23, minute=59, second=59, microsecond=0)
 
-    month_buckets: List[str] = []
-    cursor = start_dt.replace(day=1)
-    while cursor <= end_dt:
-        ym = cursor.strftime("%Y%m")
-        if ym not in month_buckets:
-            month_buckets.append(ym)
-        if cursor.month == 12:
-            cursor = cursor.replace(year=cursor.year + 1, month=1)
-        else:
-            cursor = cursor.replace(month=cursor.month + 1)
+    day_buckets: List[str] = []
+    cursor = start_dt
+    while cursor <= end_dt + timedelta(days=1):
+        day_buckets.append(cursor.strftime("%Y%m%d"))
+        cursor += timedelta(days=1)
 
     url = f"https://site.api.espn.com/apis/site/v2/sports/{sport_path}/{slug}/scoreboard"
     seen_ids = set()
     fixtures: List[Dict[str, Any]] = []
 
-    for ym in month_buckets:
-        resp = requests.get(url, params={"dates": ym, "limit": 100}, timeout=20)
+    for ymd in day_buckets:
+        resp = requests.get(url, params={"dates": ymd, "limit": 100}, timeout=20)
         resp.raise_for_status()
         data = resp.json()
 
@@ -199,6 +195,7 @@ def fetch_fixtures_for_window(sport: str, league_code: str, days_ahead: int = 7)
                 "Status": status_label,
                 "Actual_Home_Score": home_score,
                 "Actual_Away_Score": away_score,
+                "Actual_HT_Score": "",
                 "Actual_Total_Corners": "",
                 "H2H_Summary": "",
                 "Settled": "NO" if status_label != "Completed" else "PENDING",
@@ -468,13 +465,17 @@ def enrich_fixtures_with_h2h(sport: str, league_name: str, fixtures: List[Dict[s
     return fixtures
 
 
-def sync_league_data() -> Dict[str, Any]:
+def sync_league_data(
+    sport: Optional[str] = None,
+    league_code: Optional[str] = None,
+    days_ahead: Optional[int] = None,
+) -> Dict[str, Any]:
     """End-to-end Step 2 runner: fetches fixtures + H2H + venue-split club intel and writes to Google Sheets."""
     db = SheetsDB()
     cfg = db.get_config()
-    sport = cfg.get("SPORT", "Football")
-    league_code = cfg.get("LEAGUE_CODE", "PL")
-    days_ahead = int(cfg.get("DAYS_AHEAD", 7))
+    sport = sport or cfg.get("SPORT", "Football")
+    league_code = league_code or cfg.get("LEAGUE_CODE", "PL")
+    days_ahead = int(days_ahead if days_ahead is not None else cfg.get("DAYS_AHEAD", 7))
 
     league_name = LEAGUE_DIRECTORY.get(sport, {}).get(league_code, {}).get("name", league_code)
     print(f"[Step 2] Syncing {sport} — {league_name} (next {days_ahead} days)...")

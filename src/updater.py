@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import requests
 from src.data_fetcher import LEAGUE_DIRECTORY, _espn_sport_path, sync_league_data
 from src.predictor import generate_predictions_for_scheduled
@@ -83,7 +83,7 @@ def _fetch_match_summary_stats(sport: str, league_code: str, raw_event_id: str) 
     return ht_str, corners_str
 
 
-def _parse_ht_total(ht_score_str: str) -> int | None:
+def _parse_ht_total(ht_score_str: str) -> Optional[int]:
     """Parse '1-0' into total first-half goals (1), or return None if unavailable."""
     if "-" not in ht_score_str:
         return None
@@ -160,12 +160,15 @@ def _grade_prediction(
     return f"[{won_count}/{len(grades)}] {summary}"
 
 
-def settle_completed_matches() -> int:
+def settle_completed_matches(
+    sport: Optional[str] = None,
+    league_code: Optional[str] = None,
+) -> int:
     """Check completed matches, retrieve HT scores & corners, and grade Predictions_Log."""
     db = SheetsDB()
     cfg = db.get_config()
-    sport = cfg.get("SPORT", "Football")
-    league_code = cfg.get("LEAGUE_CODE", "PL")
+    default_sport = sport or cfg.get("SPORT", "Football")
+    default_code = league_code or cfg.get("LEAGUE_CODE", "PL")
 
     fixtures_df = db.get_table_df("Fixtures_Raw")
     preds_df = db.get_table_df("Predictions_Log")
@@ -193,7 +196,11 @@ def settle_completed_matches() -> int:
 
     for fx in to_settle:
         m_id = str(fx["Match_ID"]).strip()
-        raw_event_id = m_id.split("_")[-1]
+        id_parts = m_id.split("_")
+        fx_code = id_parts[1] if len(id_parts) >= 3 else default_code
+        raw_event_id = id_parts[-1]
+        fx_sport = str(fx.get("Sport", default_sport)).strip() or default_sport
+
         try:
             h_score = int(float(fx["Actual_Home_Score"]))
             a_score = int(float(fx["Actual_Away_Score"]))
@@ -204,7 +211,7 @@ def settle_completed_matches() -> int:
         corners_str = str(fx.get("Actual_Total_Corners", "")).strip()
 
         if not ht_str or not corners_str:
-            fetched_ht, fetched_corners = _fetch_match_summary_stats(sport, league_code, raw_event_id)
+            fetched_ht, fetched_corners = _fetch_match_summary_stats(fx_sport, fx_code, raw_event_id)
             if not ht_str:
                 ht_str = fetched_ht
             if not corners_str:
@@ -218,7 +225,7 @@ def settle_completed_matches() -> int:
         if m_id in preds_lookup:
             pred_row = preds_lookup[m_id]
             pred_row["Outcome_Grade"] = _grade_prediction(
-                sport, pred_row, h_score, a_score, ht_str, corners_str
+                fx_sport, pred_row, h_score, a_score, ht_str, corners_str
             )
             updated_preds.append(pred_row)
 
@@ -231,13 +238,17 @@ def settle_completed_matches() -> int:
     return len(updated_fixtures)
 
 
-def run_daily_pipeline() -> Dict[str, Any]:
+def run_daily_pipeline(
+    sport: Optional[str] = None,
+    league_code: Optional[str] = None,
+    days_ahead: Optional[int] = None,
+) -> Dict[str, Any]:
     """Master daily workflow: Sync latest results/stats -> Settle finished matches -> Predict upcoming matches."""
     start_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     print(f"=== Starting Daily Sports AI Pipeline ({start_ts}) ===")
 
-    sync_stats = sync_league_data()
-    settled_count = settle_completed_matches()
+    sync_stats = sync_league_data(sport=sport, league_code=league_code, days_ahead=days_ahead)
+    settled_count = settle_completed_matches(sport=sport, league_code=league_code)
     predicted_count = generate_predictions_for_scheduled()
 
     print("=== Daily Pipeline Complete ===")

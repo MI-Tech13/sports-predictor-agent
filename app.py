@@ -12,7 +12,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Subtle card styling for match breakdown panels
 st.markdown(
     """
     <style>
@@ -57,7 +56,7 @@ def load_all_sheets():
 
 
 def _compute_accuracy_stats(preds_df: pd.DataFrame) -> dict:
-    """Parse Outcome_Grade strings like '[3/4] 1X2:WON | DC:WON | OU:LOST | BTTS:WON'."""
+    """Parse Outcome_Grade strings including 1X2, DC, OU, HT, BTTS, and Corners."""
     if preds_df.empty or "Outcome_Grade" not in preds_df.columns:
         return {"graded_matches": 0, "overall_hit_rate": 0.0, "market_rates": {}}
 
@@ -74,6 +73,7 @@ def _compute_accuracy_stats(preds_df: pd.DataFrame) -> dict:
         "1X2": [0, 0],
         "DC": [0, 0],
         "OU": [0, 0],
+        "HT": [0, 0],
         "BTTS": [0, 0],
         "Corners": [0, 0],
     }
@@ -161,8 +161,14 @@ with st.sidebar:
                     "DAYS_AHEAD": days_ahead,
                 }
             )
-            with st.spinner(f"Fetching {selected_league_name} stats & running Gemini predictions..."):
-                summary = run_daily_pipeline()
+            with st.spinner(
+                f"Fetching {selected_league_name} ({days_ahead}d window) & running Gemini predictions..."
+            ):
+                summary = run_daily_pipeline(
+                    sport=selected_sport,
+                    league_code=selected_code,
+                    days_ahead=days_ahead,
+                )
             load_all_sheets.clear()
             st.success(
                 f"Done! Synced {summary['fixtures_synced']} fixtures, "
@@ -176,9 +182,10 @@ with st.sidebar:
         st.rerun()
 
 # --- Header & KPI Summary ---
-st.title(f"{'⚽' if selected_sport == 'Football' else '🏀'} Sports AI Predictor — {selected_league_name}")
+is_football = selected_sport.lower() == "football"
+st.title(f"{'⚽' if is_football else '🏀'} Sports AI Predictor — {selected_league_name}")
 st.caption(
-    "Automated multi-market intelligence across Win, Goal/Points, and Corner markets backed by Google Sheets & Gemini."
+    f"Forecast window: next **{days_ahead} days** • Automated multi-market intelligence backed by Google Sheets & Gemini."
 )
 
 league_preds = (
@@ -220,14 +227,14 @@ st.divider()
 tab_preds, tab_clubs, tab_fixtures, tab_perf = st.tabs(
     [
         "🎯 Match Predictions",
-        "📊 Club Database & Form",
+        "📊 Club Database & Splits",
         "📅 Fixtures & Results",
         "🏆 Model Accuracy & Grades",
     ]
 )
 
 # ==========================================
-# TAB 1: MATCH PREDICTIONS (ALL MARKETS)
+# TAB 1: MATCH PREDICTIONS (SPORT-AWARE)
 # ==========================================
 with tab_preds:
     if league_preds.empty:
@@ -242,7 +249,7 @@ with tab_preds:
 
         f1, f2, f3 = st.columns([2, 1, 1])
         with f1:
-            search_team = st.text_input("Filter by club name", placeholder="e.g. Arsenal, Lakers...")
+            search_team = st.text_input("Filter by club name", placeholder="e.g. Arsenal, Leeds, Lakers...")
         with f2:
             min_conf = st.slider("Min Confidence (%)", 0, 95, 50, step=5)
         with f3:
@@ -271,50 +278,72 @@ with tab_preds:
                 with h_col2:
                     st.metric("Confidence", f"{conf_val}%")
 
-                c_win, c_goals, c_corners = st.columns(3)
-
-                with c_win:
-                    st.markdown(
-                        f"""
-                        <div class="market-box">
-                            <div class="market-title">🏆 Win & Result Markets</div>
-                            <div class="market-item"><b>1X2 / Winner:</b> {row.get('1X2_Pick', '—')}</div>
-                            <div class="market-item"><b>Probabilities:</b> {row.get('1X2_Probs', '—')}</div>
-                            <div class="market-item"><b>Double Chance:</b> {row.get('Double_Chance', '—')}</div>
-                            <div class="market-item"><b>Draw No Bet / Line:</b> {row.get('Draw_No_Bet', '—')}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-
-                with c_goals:
-                    st.markdown(
-                        f"""
-                        <div class="market-box">
-                            <div class="market-title">⚽ Goals / Points Markets</div>
-                            <div class="market-item"><b>Main Total:</b> {row.get('Goals_Or_Pts_OU_Main', '—')}</div>
-                            <div class="market-item"><b>O/U 1.5 Goals:</b> {row.get('Goals_OU_1_5', '—')}</div>
-                            <div class="market-item"><b>O/U 2.5 Goals:</b> {row.get('Goals_OU_2_5', '—')}</div>
-                            <div class="market-item"><b>O/U 3.5 Goals:</b> {row.get('Goals_OU_3_5', '—')}</div>
-                            <div class="market-item"><b>BTTS:</b> {row.get('BTTS_Pick', '—')}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-
-                with c_corners:
-                    st.markdown(
-                        f"""
-                        <div class="market-box">
-                            <div class="market-title">🚩 Corner Markets</div>
-                            <div class="market-item"><b>Corners O/U 8.5:</b> {row.get('Corners_OU_8_5', '—')}</div>
-                            <div class="market-item"><b>Corners O/U 9.5:</b> {row.get('Corners_OU_9_5', '—')}</div>
-                            <div class="market-item"><b>Corners O/U 10.5:</b> {row.get('Corners_OU_10_5', '—')}</div>
-                            <div class="market-item"><b>Most Corners:</b> {row.get('Most_Corners_Pick', '—')}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+                if is_football:
+                    c_win, c_goals, c_corners = st.columns(3)
+                    with c_win:
+                        st.markdown(
+                            f"""
+                            <div class="market-box">
+                                <div class="market-title">🏆 Win & Result Markets</div>
+                                <div class="market-item"><b>1X2 Pick:</b> {row.get('1X2_Pick', '—')}</div>
+                                <div class="market-item"><b>Probabilities:</b> {row.get('1X2_Probs', '—')}</div>
+                                <div class="market-item"><b>Double Chance:</b> {row.get('Double_Chance', '—')}</div>
+                                <div class="market-item"><b>Draw No Bet:</b> {row.get('Draw_No_Bet', '—')}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    with c_goals:
+                        st.markdown(
+                            f"""
+                            <div class="market-box">
+                                <div class="market-title">⚽ Full-Time & Half-Time Goals</div>
+                                <div class="market-item"><b>Main Line:</b> {row.get('Goals_Or_Pts_OU_Main', '—')}</div>
+                                <div class="market-item"><b>1st Half (HT) O/U 0.5:</b> {row.get('HT_Goals_OU', '—')}</div>
+                                <div class="market-item"><b>FT O/U 1.5 / 2.5:</b> {row.get('Goals_OU_1_5', '—')} | {row.get('Goals_OU_2_5', '—')}</div>
+                                <div class="market-item"><b>FT O/U 3.5 | BTTS:</b> {row.get('Goals_OU_3_5', '—')} | {row.get('BTTS_Pick', '—')}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    with c_corners:
+                        st.markdown(
+                            f"""
+                            <div class="market-box">
+                                <div class="market-title">🚩 Corner Markets</div>
+                                <div class="market-item"><b>Corners O/U 8.5:</b> {row.get('Corners_OU_8_5', '—')}</div>
+                                <div class="market-item"><b>Corners O/U 9.5:</b> {row.get('Corners_OU_9_5', '—')}</div>
+                                <div class="market-item"><b>Corners O/U 10.5:</b> {row.get('Corners_OU_10_5', '—')}</div>
+                                <div class="market-item"><b>Most Corners:</b> {row.get('Most_Corners_Pick', '—')}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                else:
+                    c_ml, c_tot = st.columns(2)
+                    with c_ml:
+                        st.markdown(
+                            f"""
+                            <div class="market-box">
+                                <div class="market-title">🏀 Moneyline & Point Spread</div>
+                                <div class="market-item"><b>Moneyline Winner:</b> {row.get('1X2_Pick', '—')}</div>
+                                <div class="market-item"><b>Win Probabilities:</b> {row.get('1X2_Probs', '—')}</div>
+                                <div class="market-item"><b>Spread Lean:</b> {row.get('Draw_No_Bet', '—')}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    with c_tot:
+                        st.markdown(
+                            f"""
+                            <div class="market-box">
+                                <div class="market-title">📈 Game Total & Team Scoring</div>
+                                <div class="market-item"><b>Game Total O/U:</b> {row.get('Goals_Or_Pts_OU_Main', '—')}</div>
+                                <div class="market-item"><b>Scoring Depth:</b> {row.get('BTTS_Pick', '—')}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
 
                 st.info(f"**Tactical Reasoning:** {row.get('Tactical_Reasoning', '')}")
 
@@ -340,14 +369,15 @@ with tab_preds:
             )
 
 # ==========================================
-# TAB 2: CLUB DATABASE & FORM INTEL
+# TAB 2: CLUB DATABASE & VENUE SPLITS
 # ==========================================
 with tab_clubs:
     if league_clubs.empty:
         st.info(f"No club statistics loaded for **{selected_league_name}** yet.")
     else:
-        st.subheader(f"{selected_league_name} — Live Club Metrics & Injury Intel")
+        st.subheader(f"{selected_league_name} — Venue Splits, HT Rates & Squad Intel")
         display_cols = [
+            "League_Rank",
             "Club_Name",
             "Played",
             "Wins",
@@ -355,6 +385,9 @@ with tab_clubs:
             "Losses",
             "Goals_Or_Pts_For",
             "Goals_Or_Pts_Against",
+            "Home_Split_Stats",
+            "Away_Split_Stats",
+            "HT_Goal_Rates",
             "Avg_For_Last5",
             "Avg_Against_Last5",
             "Avg_Corners_For",
@@ -393,7 +426,7 @@ with tab_perf:
     if acc["graded_matches"] == 0:
         st.info(
             "No completed matches have been graded yet. Once scheduled matches finish, "
-            "the daily updater automatically fetches final scores & corners and grades every market here."
+            "the daily updater automatically fetches final scores, HT scores & corners and grades every market here."
         )
     else:
         m_cols = st.columns(len(acc["market_rates"]) or 1)
@@ -404,20 +437,20 @@ with tab_perf:
             preds_df["Outcome_Grade"].astype(str).str.strip().ne("PENDING")
             & preds_df["Outcome_Grade"].astype(str).str.strip().ne("")
         ]
-        st.dataframe(
-            graded_df[
-                [
-                    "Match_Date",
-                    "League",
-                    "Fixture",
-                    "1X2_Pick",
-                    "Goals_Or_Pts_OU_Main",
-                    "BTTS_Pick",
-                    "Corners_OU_9_5",
-                    "Confidence_Score",
-                    "Outcome_Grade",
-                ]
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
+        perf_cols = [
+            c
+            for c in [
+                "Match_Date",
+                "League",
+                "Fixture",
+                "1X2_Pick",
+                "Goals_Or_Pts_OU_Main",
+                "HT_Goals_OU",
+                "BTTS_Pick",
+                "Corners_OU_9_5",
+                "Confidence_Score",
+                "Outcome_Grade",
+            ]
+            if c in graded_df.columns
+        ]
+        st.dataframe(graded_df[perf_cols], use_container_width=True, hide_index=True)
