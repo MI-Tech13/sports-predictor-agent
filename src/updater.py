@@ -102,7 +102,7 @@ def _grade_prediction(
     ht_score_str: str,
     total_corners: str,
 ) -> str:
-    """Evaluate all predicted markets (including HT_Goals_OU & Corners) against actual results."""
+    """Evaluate all predicted markets (including HT_Goals_OU, Team_To_Score_1Plus & Corners) against actual results."""
     grades: List[str] = []
     actual_winner = "Home" if home_score > away_score else ("Away" if away_score < home_score else "Draw")
     total_score = home_score + away_score
@@ -148,7 +148,14 @@ def _grade_prediction(
         btts_won = (btts_pick == "Yes" and both_scored) or (btts_pick == "No" and not both_scored)
         grades.append(f"BTTS:{'WON' if btts_won else 'LOST'}")
 
-    # 6. Grade Corners O/U 9.5 (Football)
+    # 6. Grade Team Most Likely to Score 1+ Goal (Football)
+    t1p_pick = str(pred_row.get("Team_To_Score_1Plus", "")).strip()
+    if is_football and (t1p_pick.startswith("Home:") or t1p_pick.startswith("Away:")):
+        side = t1p_pick.split(":", 1)[0].strip()
+        scored_1plus = (home_score >= 1) if side == "Home" else (away_score >= 1)
+        grades.append(f"Score1+:{'WON' if scored_1plus else 'LOST'}")
+
+    # 7. Grade Corners O/U 9.5 (Football)
     c_pick = str(pred_row.get("Corners_OU_9_5", "")).strip()
     if is_football and total_corners.isdigit() and c_pick in ("Over 9.5", "Under 9.5"):
         c_val = int(total_corners)

@@ -1,3 +1,4 @@
+import math
 import re
 from typing import Any, Dict, List, Literal
 from pydantic import BaseModel, Field
@@ -21,6 +22,12 @@ class FootballMatchPrediction(BaseModel):
     goals_ou_2_5: Literal["Over 2.5", "Under 2.5"] = Field(description="Full-Time Over/Under 2.5 match goals")
     goals_ou_3_5: Literal["Over 3.5", "Under 3.5"] = Field(description="Full-Time Over/Under 3.5 match goals")
     btts_pick: Literal["Yes", "No"] = Field(description="Both Teams To Score pick")
+    team_to_score_1plus: Literal["Home", "Away"] = Field(
+        description="Which team is more likely to score at least 1 goal ('Home' or 'Away')"
+    )
+    team_to_score_1plus_prob: int = Field(
+        description="Estimated percentage probability (1 to 100) that the selected team scores at least 1 goal"
+    )
     corners_ou_8_5: Literal["Over 8.5", "Under 8.5"] = Field(description="Over/Under 8.5 total match corners")
     corners_ou_9_5: Literal["Over 9.5", "Under 9.5"] = Field(description="Over/Under 9.5 total match corners")
     corners_ou_10_5: Literal["Over 10.5", "Under 10.5"] = Field(description="Over/Under 10.5 total match corners")
@@ -86,6 +93,7 @@ def _compute_quantitative_baseline(
     - 45% Venue-Specific Splits (Home-only for Home team, Away-only for Away team)
     - 35% Combined Season Baseline
     - 20% Recent Multi-Competition Form
+    Plus Poisson 1+ goal probabilities (P(X >= 1) = 1 - e^-lambda) for Football.
     """
     h_played = max(int(_safe_float(home_stats.get("Played"), 1)), 1)
     a_played = max(int(_safe_float(away_stats.get("Played"), 1)), 1)
@@ -116,6 +124,9 @@ def _compute_quantitative_baseline(
         exp_home = round((h_att + a_def) / 2.0, 2)
         exp_away = round((a_att + h_def) / 2.0, 2)
 
+        home_1plus_pct = round((1.0 - math.exp(-max(exp_home, 0.05))) * 100, 1)
+        away_1plus_pct = round((1.0 - math.exp(-max(exp_away, 0.05))) * 100, 1)
+
         h_c_for = _safe_float(home_stats.get("Avg_Corners_For"), 5.0)
         h_c_ag = _safe_float(home_stats.get("Avg_Corners_Against"), 5.0)
         a_c_for = _safe_float(away_stats.get("Avg_Corners_For"), 5.0)
@@ -127,6 +138,8 @@ def _compute_quantitative_baseline(
     else:
         exp_home = round(((h_att + a_def) / 2.0) + 1.5, 1)
         exp_away = round(((a_att + h_def) / 2.0) - 0.5, 1)
+        home_1plus_pct = 0.0
+        away_1plus_pct = 0.0
         exp_home_corners = 0.0
         exp_away_corners = 0.0
         exp_total_corners = 0.0
@@ -135,6 +148,8 @@ def _compute_quantitative_baseline(
         "exp_home_score": exp_home,
         "exp_away_score": exp_away,
         "exp_total_score": round(exp_home + exp_away, 2),
+        "home_1plus_pct": home_1plus_pct,
+        "away_1plus_pct": away_1plus_pct,
         "exp_home_corners": exp_home_corners,
         "exp_away_corners": exp_away_corners,
         "exp_total_corners": exp_total_corners,
@@ -159,6 +174,7 @@ def _build_football_prediction_prompt(match_dossiers: List[str]) -> str:
     Rules:
     - Preserve exact Match_ID strings.
     - Prioritize capital preservation: if venue splits (Priority 1) and combined stats (Priority 2) conflict, or if exp_total_score is between 2.2 and 2.6 in Football, lean toward safer 'Double_Chance' ('1X' or 'X2') and conservative goal lines ('Under 3.5' or 'Over 1.5' when HT/FT 0.5–1.5 rates exceed 75%) rather than risky straight 'Draw' picks.
+    - Team To Score 1+ Goal Market: Compare the Home team's home scoring efficiency vs. Away team's away clean-sheet/conceding rate against the Away team's away scoring efficiency vs. Home team's home conceding rate (calibrated with the Poisson 1+ goal baseline). Output 'Home' or 'Away' in team_to_score_1plus and its realistic scoring probability percentage (1–100) in team_to_score_1plus_prob.
     - Half-Time & Low-Line Goal Logic: Only recommend 'Over 1.5' or 'ht_goals_ou' = 'Over 0.5' when the Home team's home scoring/conceding rates and Away team's away scoring/conceding rates align strongly with historical Over 0.5/1.5 frequencies.
     - Only assign confidence_score above 80 when Primary Venue Splits (Priority 1), Combined Stats (Priority 2), and Last 5–10 Form (Priority 3) align strongly with the quantitative baseline.
     - Ensure strict internal consistency across all markets:
@@ -195,7 +211,7 @@ def generate_predictions_for_scheduled() -> int:
     db = SheetsDB()
     cfg = db.get_config()
     sport = cfg.get("SPORT", "Football")
-    league_name = cfg.get("LEAGUE_NAME", "Premier League")
+    league_name = cfg.get("LEAGUE_NAME", "Premier League (England)")
     is_football = sport.lower() == "football"
 
     fixtures_df = db.get_table_df("Fixtures_Raw")
@@ -244,12 +260,15 @@ def generate_predictions_for_scheduled() -> int:
                 "Match_Date": fx["Match_Date"],
                 "League": fx["League"],
                 "Fixture": f"{h_name} vs {a_name}",
+                "Home_Team": h_name,
+                "Away_Team": a_name,
             }
 
             if is_football:
                 dossier = (
                     f"Match_ID: {m_id} | Date: {fx['Match_Date']} | Fixture: {h_name} (Home) vs {a_name} (Away)\n"
-                    f"  - Quant Baseline -> Exp Home Goals: {quant['exp_home_score']}, Exp Away Goals: {quant['exp_away_score']}, "
+                    f"  - Quant Baseline -> Exp Home Goals: {quant['exp_home_score']} (Poisson 1+ Goal: {quant['home_1plus_pct']}%), "
+                    f"Exp Away Goals: {quant['exp_away_score']} (Poisson 1+ Goal: {quant['away_1plus_pct']}%), "
                     f"Exp Total Goals: {quant['exp_total_score']}, Exp Total Corners: {quant['exp_total_corners']} "
                     f"(H: {quant['exp_home_corners']} vs A: {quant['exp_away_corners']})\n"
                     f"  - [Priority 1 Venue Splits] {h_name} (Home-only): {h_stats.get('Home_Split_Stats', 'N/A')} | HT Rates: {h_stats.get('HT_Goal_Rates', 'N/A')}\n"
@@ -298,6 +317,8 @@ def generate_predictions_for_scheduled() -> int:
                 meta = fixture_meta.get(pred.match_id)
                 if not meta:
                     continue
+                team_label = meta["Home_Team"] if pred.team_to_score_1plus == "Home" else meta["Away_Team"]
+                prob_clamped = max(1, min(100, int(pred.team_to_score_1plus_prob)))
                 all_prediction_rows.append({
                     "Match_ID": pred.match_id,
                     "Match_Date": meta["Match_Date"],
@@ -313,6 +334,7 @@ def generate_predictions_for_scheduled() -> int:
                     "Goals_OU_2_5": pred.goals_ou_2_5,
                     "Goals_OU_3_5": pred.goals_ou_3_5,
                     "BTTS_Pick": pred.btts_pick,
+                    "Team_To_Score_1Plus": f"{pred.team_to_score_1plus}: {team_label} ({prob_clamped}%)",
                     "Corners_OU_8_5": pred.corners_ou_8_5,
                     "Corners_OU_9_5": pred.corners_ou_9_5,
                     "Corners_OU_10_5": pred.corners_ou_10_5,
@@ -342,6 +364,7 @@ def generate_predictions_for_scheduled() -> int:
                     "Goals_OU_2_5": "N/A",
                     "Goals_OU_3_5": "N/A",
                     "BTTS_Pick": f"Both Teams 100+ Pts: {pred.both_teams_100_plus}",
+                    "Team_To_Score_1Plus": "N/A",
                     "Corners_OU_8_5": "N/A",
                     "Corners_OU_9_5": "N/A",
                     "Corners_OU_10_5": "N/A",

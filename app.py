@@ -57,7 +57,7 @@ def load_all_sheets():
 
 
 def _compute_accuracy_stats(preds_df: pd.DataFrame) -> dict:
-    """Parse Outcome_Grade strings including 1X2, DC, OU, HT, BTTS, and Corners."""
+    """Parse Outcome_Grade strings including 1X2, DC, OU, HT, BTTS, Score1+, and Corners."""
     if preds_df.empty or "Outcome_Grade" not in preds_df.columns:
         return {"graded_matches": 0, "overall_hit_rate": 0.0, "market_rates": {}}
 
@@ -76,12 +76,14 @@ def _compute_accuracy_stats(preds_df: pd.DataFrame) -> dict:
         "OU": [0, 0],
         "HT": [0, 0],
         "BTTS": [0, 0],
+        "Score1+": [0, 0],
         "Corners": [0, 0],
     }
 
     for grade_str in graded["Outcome_Grade"].astype(str):
         for m_key in market_tallies:
-            match = re.search(rf"{m_key}:(WON|LOST)", grade_str)
+            escaped_key = re.escape(m_key)
+            match = re.search(rf"{escaped_key}:(WON|LOST)", grade_str)
             if match:
                 market_tallies[m_key][1] += 1
                 total_picks += 1
@@ -305,6 +307,7 @@ with tab_preds:
                                 <div class="market-title">⚽ Full-Time & Half-Time Goals</div>
                                 <div class="market-item"><b>Main Line:</b> {row.get('Goals_Or_Pts_OU_Main', '—')}</div>
                                 <div class="market-item"><b>1st Half (HT) O/U 0.5:</b> {row.get('HT_Goals_OU', '—')}</div>
+                                <div class="market-item"><b>1+ Goal Team:</b> {row.get('Team_To_Score_1Plus', '—')}</div>
                                 <div class="market-item"><b>FT O/U 1.5 / 2.5:</b> {row.get('Goals_OU_1_5', '—')} | {row.get('Goals_OU_2_5', '—')}</div>
                                 <div class="market-item"><b>FT O/U 3.5 | BTTS:</b> {row.get('Goals_OU_3_5', '—')} | {row.get('BTTS_Pick', '—')}</div>
                             </div>
@@ -451,6 +454,7 @@ with tab_perf:
                 "1X2_Pick",
                 "Goals_Or_Pts_OU_Main",
                 "HT_Goals_OU",
+                "Team_To_Score_1Plus",
                 "BTTS_Pick",
                 "Corners_OU_9_5",
                 "Confidence_Score",

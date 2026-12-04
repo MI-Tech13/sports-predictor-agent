@@ -58,6 +58,7 @@ TAB_HEADERS: Dict[str, List[str]] = {
         "Goals_OU_2_5",
         "Goals_OU_3_5",
         "BTTS_Pick",
+        "Team_To_Score_1Plus",
         "Corners_OU_8_5",
         "Corners_OU_9_5",
         "Corners_OU_10_5",
